@@ -1,0 +1,3 @@
+# One line-ending style in the repo, so diffs show real changes only.
+* text=auto eol=lf
+*.bat text eol=crlf

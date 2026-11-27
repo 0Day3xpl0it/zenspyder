@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.bak
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+
+# Crawl output, logs and resume files (may contain data from the sites you crawl)
+*.jsonl
+*.err
+*.out
+*.time
+*.txt
+resume.json
+*.resume.json
+results/
+zenspyder_output/
+zenspyder_field/
+zenspyder_chrome_profile/
+
+# Local-only files
+tests/
+docs/
+CLAUDE.md
+.scratch/

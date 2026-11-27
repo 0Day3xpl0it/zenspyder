@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools >= 77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zenspyder"
+dynamic = ["version"]  # from zenspyder.__version__
+description = "A fast, polite, katana-style web crawler and endpoint finder for Python"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "0Day3xpl0it" }]
+requires-python = ">=3.10"
+keywords = ["crawler", "spider", "web-crawler", "endpoint-discovery", "recon", "security", "katana"]
+# Fast path. zenspyder falls back to the standard library when aiohttp / lxml are missing, so these only add speed.
+dependencies = [
+    "aiohttp>=3.9",
+    "lxml>=5.0",
+    "tldextract>=5.0",
+    "brotli>=1.1",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+    "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://github.com/0Day3xpl0it/zenspyder"
+Source = "https://github.com/0Day3xpl0it/zenspyder"
+Issues = "https://github.com/0Day3xpl0it/zenspyder/issues"
+
+[project.optional-dependencies]
+# Headless rendering (-hl, -xhr, -sc ...). After installing, run: zenspyder-install-browser
+headless = ["playwright>=1.40"]
+
+[project.scripts]
+zenspyder = "zenspyder:main"
+zenspyder-install-browser = "zenspyder:install_browser"
+zenspyder-install-jsluice = "zenspyder_jsluice:main"
+
+[tool.setuptools]
+py-modules = ["zenspyder", "zenspyder_jsluice"]
+
+[tool.setuptools.dynamic]
+version = {attr = "zenspyder.__version__"}
