@@ -118,7 +118,7 @@ pipx ensurepath
 
 ### Install straight from GitHub
 
-No source folder needed. The repository is private, so Git asks you to sign in to GitHub the first time:
+No source folder needed. pipx fetches the code straight from GitHub:
 
 ```bash
 pipx install "zenspyder[headless] @ git+https://github.com/0Day3xpl0it/zenspyder.git"
