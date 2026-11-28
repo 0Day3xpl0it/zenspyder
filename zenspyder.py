@@ -942,14 +942,36 @@ class HeadlessFetcher:
 # Crawler
 # ----------------------------------------------------------------------------
 class RateLimiter:
+    SLOW_COOLDOWN = 2.0  # seconds: 429s from one burst of concurrent requests count as a single slow-down
+    RECOVER_AFTER = 10   # clean responses in a row before the rate is raised again
+
     def __init__(self, rps: float):
-        self.interval = 1.0 / rps if rps > 0 else 0.0
+        self.base = self.interval = 1.0 / rps if rps > 0 else 0.0
         self.next = 0.0
         self.lock = asyncio.Lock()
+        self._slowed_at = -1e9
+        self._clean = 0
 
     def slow_down(self) -> None:
-        """Called when the host answers 429/503: halve the request rate (min 1 req / 2 s)."""
-        self.interval = min(max(self.interval * 2, 0.5), 5.0)
+        """Called when the host answers 429/503: halve the request rate (never slower than 1 request / 5 s).
+        Concurrent workers all see the same burst of 429s, so only one slow-down per SLOW_COOLDOWN counts."""
+        now = time.monotonic()
+        self._clean = 0
+        if now - self._slowed_at < self.SLOW_COOLDOWN:
+            return
+        self._slowed_at = now
+        self.interval = min((self.interval * 2) or 0.25, 5.0)
+
+    def speed_up(self) -> None:
+        """Called after a response that was not throttled: after RECOVER_AFTER in a row, double the rate again
+        until the configured rate is back (a host that stopped complaining must not stay slow for the whole run)."""
+        if self.interval <= self.base:
+            return
+        self._clean += 1
+        if self._clean >= self.RECOVER_AFTER:
+            self._clean = 0
+            half = self.interval / 2
+            self.interval = self.base if half <= max(self.base, 0.01) else half
 
     async def wait(self):
         if not self.interval:
@@ -1347,7 +1369,10 @@ class Crawler:
 
     async def _fetch_with(self, fetcher, url: str) -> Response:
         try:
-            return await fetcher.fetch(url)
+            r = await fetcher.fetch(url)
+            if r.status not in (429, 503):
+                self._host_limiter(url).speed_up()  # the host is answering normally again
+            return r
         except Exception as e:
             if fetcher is self.http or not any(m in str(e) for m in self._NOT_RENDERABLE):
                 raise
