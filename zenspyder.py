@@ -16,7 +16,7 @@ Features (mirroring ProjectDiscovery katana):
 
 Install (see README.md):
     pipx install ".[headless]"        # from the source folder; plain "." skips headless
-    zenspyder-install-browser         # Chromium for --headless
+    zenspyder-install-browser         # Chromium for --headless (optional: the first -hl run downloads it)
     zenspyder-install-jsluice         # optional: build jsluice for -jsl
 Falls back to the standard library if aiohttp / lxml are not installed.
 
@@ -720,6 +720,29 @@ class HTTPFetcher:
                             e.read(self.cfg.max_response_size) if e.fp else b"")
 
 
+def browser_not_downloaded(e: Exception) -> bool:
+    """Playwright's own Chromium is missing (never downloaded, or Playwright was upgraded to a new browser build)."""
+    msg = str(e)
+    return "Executable doesn't exist" in msg or "playwright install" in msg
+
+
+def headless_error_hint(e: Exception) -> str:
+    """Short, actionable reason a browser launch failed (Playwright's own message carries a long banner)."""
+    msg = str(e)
+    if browser_not_downloaded(e):
+        return ("Playwright's Chromium is not downloaded (or Playwright was updated since) and could not be fetched now.\n"
+                "  Check the network/proxy, then run: zenspyder-install-browser\n"
+                "  Or use an installed browser: -scp /usr/bin/chromium  (Linux)  /  -sc  (Google Chrome)")
+    if "missing dependencies" in msg or "error while loading shared libraries" in msg:
+        return ("Chromium is missing system libraries.\n"
+                "  Run: zenspyder-install-browser --with-deps   (asks for sudo on Linux)\n"
+                "  Or use an installed browser: -scp /usr/bin/chromium")
+    if isinstance(e, ImportError):
+        return "Playwright is not installed. Reinstall zenspyder with the [headless] extra (see README: Install)."
+    first = next((ln.strip() for ln in msg.splitlines() if ln.strip()), repr(e))
+    return f"{first}\n  (check -scp / -sc / -cwu, or run zenspyder-install-browser)"
+
+
 class HeadlessFetcher:
     """Renders pages in Chromium (Playwright) and records XHR/fetch requests."""
 
@@ -744,6 +767,7 @@ class HeadlessFetcher:
     def __init__(self, cfg):
         self.cfg = cfg
         self._started = False
+        self._error: Exception | None = None
         self._lock = None
 
     async def ensure_started(self):
@@ -751,9 +775,55 @@ class HeadlessFetcher:
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
+            if self._error:  # a failed launch is not retried on every page
+                raise self._error
             if not self._started:
-                await self.start()
+                try:
+                    try:
+                        await self.start()
+                    except Exception as e:
+                        await self._stop_driver()
+                        if not (self._uses_bundled_chromium() and browser_not_downloaded(e)):
+                            raise
+                        if not await self._download_chromium():
+                            raise e
+                        await self.start()  # downloaded: one more try
+                except Exception as e:
+                    self._error = e
+                    await self._stop_driver()
+                    raise
                 self._started = True
+
+    def _uses_bundled_chromium(self) -> bool:
+        c = self.cfg
+        return not (c.system_chrome or c.system_chrome_path or c.chrome_ws_url)
+
+    async def _download_chromium(self) -> bool:
+        """First headless run (or Playwright was upgraded): fetch Playwright's Chromium once, like zenspyder-install-browser."""
+        if not self.cfg.silent:
+            print("[*] headless: Playwright's Chromium is not downloaded yet, downloading it now (one time, ~150 MB) ...",
+                  file=sys.stderr, flush=True)
+        cmd = [sys.executable, "-m", "playwright", "install", "chromium"]
+        try:  # progress goes to stderr, so -j / -o output on stdout stays clean
+            rc = await asyncio.to_thread(subprocess.call, cmd, stdout=sys.stderr.fileno(),
+                                         stderr=subprocess.DEVNULL if self.cfg.silent else None)
+        except Exception as e:
+            print(f"[!] headless: Chromium download failed: {e!r}", file=sys.stderr)
+            return False
+        if rc != 0:
+            print(f"[!] headless: Chromium download failed (exit {rc}). Try: zenspyder-install-browser", file=sys.stderr)
+            return False
+        if not self.cfg.silent:
+            print("[*] headless: Chromium downloaded", file=sys.stderr, flush=True)
+        return True
+
+    async def _stop_driver(self):
+        pw, self.pw = getattr(self, "pw", None), None
+        if pw:
+            try:
+                await pw.stop()
+            except Exception:
+                pass
 
     async def start(self):
         from playwright.async_api import async_playwright
@@ -1388,7 +1458,11 @@ class Crawler:
                 for u, tag, attr in static_p.links:
                     self.submit(u, sbase, nd, tag, attr)
             except Exception as e:
-                self.log.detail(f"[render-fail] {t.url}: {e!r}")
+                if self.headless._error is e and not getattr(self, "_warned_headless", False):
+                    self._warned_headless = True  # browser never started: say so once, crawl on without rendering
+                    self.log.say(f"[!] -hl auto: cannot start the headless browser, continuing without it: "
+                                 f"{headless_error_hint(e)}")
+                self.log.detail(f"[render-fail] {t.url}: {str(e).splitlines()[0] if str(e) else repr(e)}")
         title, base = p.title, urljoin(r.url, p.base) if p.base else r.url
         for u, tag, attr in p.links:
             self.submit(u, base, nd, tag, attr)
@@ -1497,6 +1571,29 @@ class Crawler:
                 except Exception:
                     pass
 
+    # -- -stats ----------------------------------------------------------------
+    def stats_line(self, rate: float) -> str:
+        el = int(time.monotonic() - self.t0)
+        h, rem = divmod(el, 3600)
+        clock = f"{h}:{rem // 60:02d}:{rem % 60:02d}" if h else f"{rem // 60}:{rem % 60:02d}"
+        parts = [f"[stats] {clock}", f"fetched {self.fetched}", f"queued {self.frontier.waiting()}",
+                 f"found {len(self.frontier.seen)}", f"errors {self.errors}"]
+        for name, n in (("blocked", self.blocked), ("soft-404", self.soft404), ("rendered", self.rendered)):
+            if n:
+                parts.append(f"{name} {n}")
+        parts.append(f"{rate:.1f} req/s")
+        return " | ".join(parts)
+
+    async def _stats_loop(self, interval: float) -> None:
+        interval = max(0.5, interval)
+        last_t, last_n = time.monotonic(), self.fetched
+        while True:
+            await asyncio.sleep(interval)
+            now = time.monotonic()
+            rate = (self.fetched - last_n) / max(now - last_t, 1e-9)  # recent rate, not the whole-run average
+            last_t, last_n = now, self.fetched
+            print(self.stats_line(rate), file=sys.stderr, flush=True)
+
     async def worker(self) -> None:
         while True:
             t = await self.frontier.next()
@@ -1513,8 +1610,8 @@ class Crawler:
             try:
                 await self.headless.ensure_started()  # "auto" starts Chromium lazily, on the first JS shell
             except Exception as e:
-                raise Fatal(f"zenspyder: cannot start the headless browser: {e}\n"
-                            "  (pip install playwright && playwright install chromium; with -sc, Google Chrome must be installed)")
+                await self.http.close()
+                raise Fatal(f"zenspyder: cannot start the headless browser: {headless_error_hint(e)}")
         resumed = False
         if self.cfg.resume and os.path.exists(self.cfg.resume):
             self.fetched, self.emitted, n = self.frontier.load(self.cfg.resume)
@@ -1547,6 +1644,8 @@ class Crawler:
                 self.log.say(f"[*] passive: {len(found)} archived URLs")
         workers = [asyncio.create_task(self.worker()) for _ in range(self.cfg.concurrency)]
         saver = asyncio.create_task(self._resume_loop(self.cfg.resume)) if self.cfg.resume else None
+        stats = (asyncio.create_task(self._stats_loop(getattr(self.cfg, "stats_interval", 5)))
+                 if getattr(self.cfg, "stats", False) else None)
         completed = False
         try:
             if self.cfg.crawl_duration:
@@ -1560,6 +1659,8 @@ class Crawler:
             pending = self.frontier.pending()  # snapshot before the workers are cancelled
             if saver:
                 saver.cancel()
+            if stats:
+                stats.cancel()
             if not completed:  # interrupted or time-limited: leave a resume file behind
                 for t in pending:  # found but never fetched: still report them (a resumed run fetches them later)
                     self.emit(self._rec(t, fetched=False))
@@ -1779,6 +1880,9 @@ def parse_args(argv=None):
     p.add_argument("-j", "--json", action="store_true", help="JSONL output")
     p.add_argument("-o", "--output", help="write output to file")
     p.add_argument("-v", "--verbose", action="store_true", help="print errors and back-off notices to stderr")
+    p.add_argument("-stats", "--stats", action="store_true",
+                   help="print a progress line to stderr every -si seconds (shown even with -silent)")
+    p.add_argument("-si", "--stats-interval", type=float, default=5, help="seconds between -stats lines (default 5)")
     if cfg_defaults:
         known = {}
         for act in p._actions:

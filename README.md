@@ -131,7 +131,7 @@ pipx install "git+https://github.com/0Day3xpl0it/zenspyder.git"
 | Command | What it does |
 |---|---|
 | `zenspyder` | The crawler. |
-| `zenspyder-install-browser` | Downloads Chromium for headless mode (needs the `[headless]` extra). |
+| `zenspyder-install-browser` | Downloads Chromium for headless mode ahead of time (the first `-hl` run also does it; needs the `[headless]` extra). |
 | `zenspyder-install-jsluice` | Builds the optional jsluice extractor for `-jsl` (see [jsluice](#jsluice--jsl-optional)). |
 
 ### Update and uninstall
@@ -155,7 +155,12 @@ zenspyder -version
 zenspyder -u https://example.com -d 2 -rl 4 --respect-robots
 ```
 
-By default zenspyder prints one discovered URL per line. Add `-j` for JSONL and `-o FILE` to write to a file.
+By default zenspyder prints one discovered URL per line, live, as it finds them. Add `-j` for JSONL and `-o FILE` to
+write to a file. Add `-stats` for a progress line every few seconds on stderr, which never mixes with the results:
+
+```text
+[stats] 0:45 | fetched 312 | queued 840 | found 1290 | errors 2 | blocked 1 | 9.8 req/s
+```
 
 ## Common recipes
 
@@ -281,6 +286,8 @@ the same thing; config files (`-config`) use the long names without the leading 
 | `-silent` | `--silent` | Print only results, no status lines on stderr. |
 | `-nc` | `--no-color` | Accepted for katana compatibility; zenspyder prints no colour anyway. |
 | `-v` | `--verbose` | Print errors and back-off notices. |
+| `-stats` | `--stats` | Print a progress line on stderr every few seconds (shown even with `-silent`). |
+| `-si SECONDS` | `--stats-interval` | Seconds between `-stats` lines (default 5). |
 
 ### Headless
 
@@ -351,15 +358,19 @@ Status lines go to stderr; at the end zenspyder prints a summary such as
 
 ```bash
 pipx install ".[headless]"        # or, if already installed:  pipx install --force ".[headless]"
-zenspyder-install-browser          # downloads Playwright's Chromium (runs: python -m playwright install chromium)
 ```
+
+The first headless run downloads Playwright's Chromium (one time, about 150 MB) and then carries on with the crawl. It
+downloads again after an upgrade that brings a new Playwright browser build. To download it ahead of time, run
+`zenspyder-install-browser` (it runs `python -m playwright install chromium`).
 
 - `-hl always` renders every page; `-hl auto` renders only pages that look like empty JavaScript app shells.
 - `-xhr` records the page's XHR/fetch calls.
 - `-sc` uses your installed Google Chrome instead of Playwright's Chromium (no browser download); `-scp PATH` points at
   another browser executable; `-sb` shows the window.
-- Playwright may need system libraries on Linux; if the browser fails to start, see the Playwright documentation for your
-  distribution.
+- `-sc`, `-scp` and `-cwu` never trigger a download.
+- Playwright may need system libraries on Linux. If the browser says libraries are missing, run
+  `zenspyder-install-browser --with-deps` (asks for sudo), or use the distribution's browser: `-scp /usr/bin/chromium`.
 
 ## jsluice (`-jsl`, optional)
 
@@ -404,7 +415,9 @@ finishes.
 | `zenspyder: command not found` | Run `pipx ensurepath` and open a new terminal (on Kali, log out and in). |
 | `externally-managed-environment` | Do not use `pip install` on the system Python. Use pipx as shown above. |
 | Pages show `blocked` | The site is serving a challenge page. zenspyder does not bypass these; slow down with `-rl`, or crawl only what you are permitted to. |
-| `-hl` says Playwright is missing | `pipx install --force ".[headless]"`, then `zenspyder-install-browser` (or use `-sc` with Chrome installed). |
+| `-hl` says Playwright is missing | Reinstall with the `[headless]` extra (`pipx install --force ".[headless]"`), or use `-sc` with Chrome installed. |
+| `-hl` says the Chromium download failed | Check the network or proxy, then run `zenspyder-install-browser`, or use `-scp /usr/bin/chromium`. |
+| `-hl` says system libraries are missing | `zenspyder-install-browser --with-deps` (Linux, asks for sudo), or `-scp /usr/bin/chromium`. |
 | `-jsl: 'jsluice' not found` | Run `zenspyder-install-jsluice`. The built-in extractor is used meanwhile. |
 | Crawl is slow | Check `-rl` and `-c`; headless pages are much slower than plain fetches. |
 | Wayback fails | `-ps` depends on third-party archive services that are sometimes unreachable; Common Crawl may still return URLs. |
