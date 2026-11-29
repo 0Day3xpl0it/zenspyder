@@ -21,13 +21,15 @@ Install (see README.md):
 Falls back to the standard library if aiohttp / lxml are not installed.
 
 Changes:
+  2.1.2  -j no longer keeps printed lines in memory or the resume file; -mdc/-fdc handle quoted || and &&,
+         compile regexes once and no longer lowercase them; soft-404 detection ignores echoed paths and ids.
   2.1.1  Corrected 429 logic: a burst of 429s slows a host down once, and the rate recovers afterwards.
 
 Only crawl targets you own or are authorised to test.
 """
 from __future__ import annotations
 
-__version__ = "2.1.1"
+__version__ = "2.1.2"
 
 import argparse
 import asyncio
@@ -1252,7 +1254,8 @@ class Crawler:
                 line = f"{rec['url']} [form {rec['method']} {','.join(rec['params'])}]"
         if not line or (not self.cfg.json and line in self.emitted):
             return
-        self.emitted.add(line)
+        if not self.cfg.json:  # JSON lines are never deduplicated, so keeping them would only grow memory and the -resume file
+            self.emitted.add(line)
         self.out.write(line + "\n")
         self.out.flush()
 
@@ -1643,6 +1646,8 @@ class Crawler:
         resumed = False
         if self.cfg.resume and os.path.exists(self.cfg.resume):
             self.fetched, self.emitted, n = self.frontier.load(self.cfg.resume)
+            if self.cfg.json:
+                self.emitted = set()  # JSON lines are never deduplicated: drop what an earlier non-JSON run saved
             resumed = True
             self.log.say(f"[*] resumed {self.cfg.resume}: {len(self.frontier.seen)} known URLs, {n} pending")
         for u in self.cfg.urls:
