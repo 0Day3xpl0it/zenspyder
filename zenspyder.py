@@ -555,17 +555,48 @@ _ALIASES = {"status_code": "status", "content_length": "length", "content-type":
             "content_len": "length", "endpoint": "url"}
 
 
+def _split_unquoted(s: str, sep: str) -> list[str]:
+    """Split on sep, but not inside '...' or "..." (a backslash keeps the next character from closing a quote)."""
+    parts, cur, quote, i = [], [], "", 0
+    while i < len(s):
+        c = s[i]
+        if quote:
+            if c == "\\" and i + 1 < len(s):
+                cur.append(s[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif s.startswith(sep, i):
+            parts.append("".join(cur))
+            cur, i = [], i + len(sep)
+            continue
+        cur.append(c)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
 def compile_condition(expr: str):
     """'status==200 && content_type contains json || blocked != ""' -> predicate(rec). No eval()."""
     groups = []
-    for part in expr.split("||"):
+    for part in _split_unquoted(expr, "||"):
         atoms = []
-        for atom in part.split("&&"):
+        for atom in _split_unquoted(part, "&&"):
             m = _COND_RE.match(atom)
             if not m:
                 raise ValueError(f"bad condition: {atom.strip()!r} (use: field OP value; OPs == != > < >= <= contains !contains matches)")
             name, op, val = m.group(1).lower(), m.group(2), m.group(3).strip("'\"")
-            atoms.append((_ALIASES.get(name, name), op, int(val) if re.fullmatch(r"-?\d+", val) else val))
+            if op == "matches":  # compile once, here: a bad pattern fails at start-up instead of on the first record
+                try:
+                    val = re.compile(val, re.IGNORECASE)
+                except re.error as e:
+                    raise ValueError(f"bad regex in condition {atom.strip()!r}: {e}") from None
+            elif re.fullmatch(r"-?\d+", val):
+                val = int(val)
+            atoms.append((_ALIASES.get(name, name), op, val))
         groups.append(atoms)
 
     def get(rec, name):
@@ -583,6 +614,8 @@ def compile_condition(expr: str):
             except (TypeError, ValueError):
                 return op == "!="
             return {"==": v == val, "!=": v != val, ">": v > val, "<": v < val, ">=": v >= val, "<=": v <= val}.get(op, False)
+        if op == "matches":  # val is a compiled, case-insensitive pattern (not lowercased: that would turn \D into \d)
+            return val.search(str(v)) is not None
         v, val = str(v).lower(), str(val).lower()
         if op == "==":
             return v == val
@@ -592,8 +625,6 @@ def compile_condition(expr: str):
             return val in v
         if op == "!contains":
             return val not in v
-        if op == "matches":
-            return re.search(val, v) is not None
         return False
     return lambda rec: any(all(test(rec, *a) for a in atoms) for atoms in groups)
 
