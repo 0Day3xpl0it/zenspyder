@@ -50,7 +50,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 try:
     import aiohttp  # type: ignore
@@ -548,6 +548,35 @@ def field_value(url: str, f: str) -> str:
         "key": ",".join(sorted({k for k, _ in q})), "value": ",".join(sorted({v for _, v in q})),
         "kv": ",".join(f"{k}={v}" for k, v in q), "dir": d, "udir": f"{u.scheme}://{u.netloc}{d}",
     }.get(f, url)
+
+
+_VOLATILE_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"      # UUID
+    r"|\b[0-9a-f]{12,}\b"                                                 # long hex token / request id
+    r"|\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?z?)?\b"  # date or ISO timestamp
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b"                                      # clock time
+    r"|\b\d{10,13}\b",                                                    # epoch seconds / milliseconds
+    re.I)
+
+
+SOFT_FP_MAX_BYTES = 256 * 1024
+
+
+def page_fingerprint(body: bytes, url: str) -> tuple[str, str, str]:
+    """Hashes of a page with the parts that change per request removed (timestamps, UUIDs, long hex ids), in three
+    variants: as is, with the requested URL/path removed everywhere, and with it removed only from visible text
+    (not from attribute values, so a page that links to itself still matches). Two answers of a catch-all host
+    share a hash even when the page echoes the path it was asked for; compare with `set(a) & set(b)`."""
+    if len(body) > SOFT_FP_MAX_BYTES:  # a catch-all shell is small; do not spend seconds of event-loop time on a huge page
+        return (hashlib.sha1(body).hexdigest(),) * 3
+    text = body.decode("utf-8", "replace").lower()
+    path = urlsplit(url).path
+    keys = sorted({s.lower() for s in (url, unquote(url), path, unquote(path)) if len(s.strip("/")) >= 2}, key=len, reverse=True)
+    everywhere, text_only = text, text  # remove the path first: the volatile patterns would otherwise eat part of it
+    for s in keys:
+        everywhere = everywhere.replace(s, " ")
+        text_only = re.sub(r"(?<![\"'=])" + re.escape(s) + r"(?![\"'])", " ", text_only)
+    return tuple(hashlib.sha1(_VOLATILE_RE.sub(" ", x).encode()).hexdigest() for x in (text, everywhere, text_only))
 
 
 _COND_RE = re.compile(r"^\s*([A-Za-z_\-]+)\s*(!contains|contains|matches|==|!=|>=|<=|>|<)\s*(.+?)\s*$")
@@ -1209,7 +1238,7 @@ class Crawler:
         self.field_values: dict[tuple[str, str], set[str]] = {}
         self.stored = 0
         self.soft404 = 0
-        self.soft_fp: dict[str, str | None] = {}
+        self.soft_fp: dict[str, tuple[str, ...] | None] = {}
         self._soft_locks: dict[str, asyncio.Lock] = {}
         self.t0 = time.monotonic()
 
@@ -1370,7 +1399,7 @@ class Crawler:
         anchors = sum(1 for _, tag, _a in p.links if tag == "a")
         return p.noscript_js or (p.text_len < 200 and anchors < 3 and has_script_src)
 
-    async def _soft_fp(self, url: str) -> str | None:
+    async def _soft_fp(self, url: str) -> tuple[str, ...] | None:
         """Fingerprint of a host's answer to a path that cannot exist (None = host returns real 404s)."""
         p = urlsplit(url)
         host = p.netloc.lower()
@@ -1379,7 +1408,7 @@ class Crawler:
                 probe = Task(f"{p.scheme}://{p.netloc}/{random.getrandbits(64):016x}", 0, url, "probe", "")  # no tool name
                 try:
                     r = await self._fetch(probe)
-                    self.soft_fp[host] = hashlib.sha1(r.body).hexdigest() if r.status == 200 and r.body else None
+                    self.soft_fp[host] = page_fingerprint(r.body, probe.url) if r.status == 200 and r.body else None
                 except Exception:
                     self.soft_fp[host] = None
         return self.soft_fp[host]
@@ -1446,7 +1475,7 @@ class Crawler:
         if (r.status == 200 and self.cfg.soft404 and t.tag != "seed"
                 and urlsplit(t.url).path not in ("", "/")):
             fp = await self._soft_fp(t.url)  # catch-all hosts (SPAs) answer 200 for any path
-            if fp and hashlib.sha1(r.body).hexdigest() == fp:
+            if fp and set(page_fingerprint(r.body, t.url)) & set(fp):
                 self.soft404 += 1
                 if t.tag != "known-file":
                     self.emit(self._rec(t, r, soft404=True))
