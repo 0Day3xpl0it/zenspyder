@@ -20,6 +20,9 @@ Install (see README.md):
     zenspyder-install-jsluice         # optional: build jsluice for -jsl
 Falls back to the standard library if aiohttp / lxml are not installed.
 
+Changes:
+  2.1.1  Corrected 429 logic: a burst of 429s slows a host down once, and the rate recovers afterwards.
+
 Only crawl targets you own or are authorised to test.
 """
 from __future__ import annotations
